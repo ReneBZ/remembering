@@ -1,0 +1,28 @@
+{
+    "expo": {
+        "name": "remembering",
+        "slug": "remembering",
+        "version": "1.0.0",
+        "orientation": "portrait",
+        "userInterfaceStyle": "light",
+        "ios": {
+            "supportsTablet": true
+        },
+        "android": {
+            "adaptiveIcon": {
+                "backgroundColor": "#ffffff"
+            }
+        },
+        "web": {
+            "favicon": "./assets/favicon.png"
+        },
+        "plugins": [
+            [
+                "expo-av",
+                {
+                    "microphonePermission": "Allow Remembering to access your microphone to record memories."
+                }
+            ]
+        ]
+    }
+}
