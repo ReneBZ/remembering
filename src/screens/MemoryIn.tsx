@@ -1,76 +1,60 @@
-import React, { useState, useRef } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, Alert } from 'react-native';
-import { Audio } from 'expo-av';
-import * as Crypto from 'expo-crypto';
-import { startRecording, stopRecording } from '../services/audio';
-import { MockSTT, MockEmbeddings } from '../services/ai';
-import { insertMemory, insertVector } from '../db';
+import React, { useState } from 'react';
+import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, Alert, ScrollView } from 'react-native';
+import { useSpeechCapture } from '../hooks/useSpeechCapture';
+import { storeMemory } from '../services/memory';
 
 export default function MemoryIn({ onBack }: { onBack: () => void }) {
-    const [recording, setRecording] = useState<Audio.Recording | null>(null);
+    const { transcript, listening, error, start, stop } = useSpeechCapture();
     const [processing, setProcessing] = useState(false);
     const [status, setStatus] = useState('Ready to Record');
 
-    const handleStartRecording = async () => {
-        setStatus('Recording...');
-        const rec = await startRecording();
-        if (rec) setRecording(rec);
+    const handleStart = async () => {
+        const ok = await start();
+        if (ok) setStatus('Listening...');
     };
 
     const handleStopAndSave = async () => {
-        if (!recording) return;
-
+        stop();
+        const text = transcript.trim();
+        if (!text) {
+            setStatus('Nothing captured');
+            return;
+        }
         try {
-            setStatus('Processing...');
             setProcessing(true);
-            const uri = await stopRecording(recording);
-            setRecording(null);
-
-            if (!uri) {
-                Alert.alert('Error', 'Failed to get audio URI');
-                setProcessing(false);
-                return;
-            }
-
-            // 1. Transcribe
-            setStatus('Transcribing...');
-            const text = await MockSTT.transcribe(uri);
-
-            // 2. Embed
-            setStatus('Embedding...');
-            const vector = await MockEmbeddings.embed(text);
-
-            // 3. Save
-            setStatus('Saving...');
-            const id = Crypto.randomUUID();
-            await insertMemory(id, text, { type: 'voice_memory' });
-            await insertVector(id, vector);
-
+            setStatus('Embedding & saving...');
+            await storeMemory(text);
             Alert.alert('Success', 'Memory stored successfully!');
             onBack();
-        } catch (error) {
-            console.error(error);
+        } catch (err) {
+            console.error(err);
             Alert.alert('Error', 'Failed to save memory');
+            setStatus('Ready to Record');
         } finally {
             setProcessing(false);
-            setStatus('Ready');
         }
     };
 
     return (
         <View style={styles.container}>
             <Text style={styles.title}>Record Memory</Text>
-            <Text style={styles.status}>{status}</Text>
+            <Text style={styles.status}>{error ?? status}</Text>
+
+            {transcript.length > 0 && (
+                <ScrollView style={styles.transcriptBox}>
+                    <Text style={styles.transcriptText}>{transcript}</Text>
+                </ScrollView>
+            )}
 
             {processing ? (
-                <ActivityIndicator size="large" color="#0000ff" />
+                <ActivityIndicator size="large" color="#007AFF" />
             ) : (
                 <TouchableOpacity
-                    style={[styles.button, recording ? styles.recording : null]}
-                    onPress={recording ? handleStopAndSave : handleStartRecording}
+                    style={[styles.button, listening ? styles.recording : null]}
+                    onPress={listening ? handleStopAndSave : handleStart}
                 >
                     <Text style={styles.buttonText}>
-                        {recording ? 'Stop & Save' : 'Start Recording'}
+                        {listening ? 'Stop & Save' : 'Start Recording'}
                     </Text>
                 </TouchableOpacity>
             )}
@@ -97,8 +81,21 @@ const styles = StyleSheet.create({
     },
     status: {
         fontSize: 16,
-        marginBottom: 40,
+        marginBottom: 20,
         color: '#666',
+    },
+    transcriptBox: {
+        maxHeight: 200,
+        width: '100%',
+        backgroundColor: '#fff',
+        borderRadius: 10,
+        padding: 15,
+        marginBottom: 30,
+    },
+    transcriptText: {
+        fontSize: 16,
+        lineHeight: 24,
+        color: '#333',
     },
     button: {
         backgroundColor: '#007AFF',

@@ -12,7 +12,7 @@ export default function App() {
     const [currentScreen, setCurrentScreen] = useState<Screen>('Home');
 
     useEffect(() => {
-        initDb();
+        initDb().catch(err => console.error('Failed to initialize database', err));
     }, []);
 
     const renderScreen = () => {

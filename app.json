@@ -18,9 +18,16 @@
         },
         "plugins": [
             [
-                "expo-av",
+                "expo-sqlite",
                 {
-                    "microphonePermission": "Allow Remembering to access your microphone to record memories."
+                    "withSQLiteVecExtension": true
+                }
+            ],
+            [
+                "expo-speech-recognition",
+                {
+                    "microphonePermission": "Allow Remembering to access your microphone to record memories.",
+                    "speechRecognitionPermission": "Allow Remembering to transcribe your voice on-device."
                 }
             ]
         ]

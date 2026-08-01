@@ -1,72 +1,41 @@
 import React, { useState } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, ScrollView, Alert } from 'react-native';
-import { Audio } from 'expo-av';
-import { startRecording, stopRecording } from '../services/audio';
-import { MockSTT, MockEmbeddings, MockLLM, cosineSimilarity } from '../services/ai';
-import { getAllVectors, getAllMemories } from '../db';
+import * as Speech from 'expo-speech';
+import { useSpeechCapture } from '../hooks/useSpeechCapture';
+import { askMemories } from '../services/memory';
+import { STT_CONFIG } from '../config';
 
 export default function MemoryOut({ onBack }: { onBack: () => void }) {
-    const [recording, setRecording] = useState<Audio.Recording | null>(null);
+    const { transcript, listening, error, start, stop } = useSpeechCapture();
     const [processing, setProcessing] = useState(false);
     const [status, setStatus] = useState('Ask a Question');
     const [answer, setAnswer] = useState<string | null>(null);
 
-    const handleStartRecording = async () => {
+    const handleStart = async () => {
         setAnswer(null);
-        setStatus('Listening...');
-        const rec = await startRecording();
-        if (rec) setRecording(rec);
+        Speech.stop();
+        const ok = await start();
+        if (ok) setStatus('Listening...');
     };
 
     const handleStopAndSearch = async () => {
-        if (!recording) return;
-
+        stop();
+        const question = transcript.trim();
+        if (!question) {
+            setStatus('Nothing captured');
+            return;
+        }
         try {
-            setStatus('Processing...');
             setProcessing(true);
-            const uri = await stopRecording(recording);
-            setRecording(null);
-
-            if (!uri) {
-                Alert.alert('Error', 'Failed to get audio URI');
-                setProcessing(false);
-                return;
-            }
-
-            // 1. Transcribe Question
-            setStatus('Transcribing...');
-            const question = await MockSTT.transcribe(uri);
-
-            // 2. Embed Question
-            setStatus('Embedding...');
-            const queryVector = await MockEmbeddings.embed(question);
-
-            // 3. Search
-            setStatus('Searching Memories...');
-            const vectors = await getAllVectors();
-            const memories = await getAllMemories();
-
-            // Simple linear search for MVP
-            const scored = vectors.map(v => ({
-                memoryId: v.memoryId,
-                score: cosineSimilarity(queryVector, v.vector)
-            })).sort((a, b) => b.score - a.score);
-
-            const topK = scored.slice(0, 3);
-            const relevantMemories = topK.map(k => memories.find(m => m.id === k.memoryId)).filter(Boolean);
-
-            // 4. Generate Answer
-            setStatus('Thinking...');
-            const context = relevantMemories.map(m => m?.content).join('\n');
-            const prompt = `Context:\n${context}\n\nQuestion: ${question}`;
-            const generatedAnswer = await MockLLM.generateAnswer(prompt);
-
-            setAnswer(generatedAnswer);
+            setStatus('Searching memories...');
+            const result = await askMemories(question);
+            setAnswer(result.answer);
             setStatus('Done');
-
-        } catch (error) {
-            console.error(error);
+            Speech.speak(result.answer, { language: STT_CONFIG.language });
+        } catch (err) {
+            console.error(err);
             Alert.alert('Error', 'Failed to retrieve memory');
+            setStatus('Ask a Question');
         } finally {
             setProcessing(false);
         }
@@ -75,18 +44,22 @@ export default function MemoryOut({ onBack }: { onBack: () => void }) {
     return (
         <View style={styles.container}>
             <Text style={styles.title}>Ask Remembering</Text>
-            <Text style={styles.status}>{status}</Text>
+            <Text style={styles.status}>{error ?? status}</Text>
+
+            {listening && transcript.length > 0 && (
+                <Text style={styles.interim}>{transcript}</Text>
+            )}
 
             {processing ? (
-                <ActivityIndicator size="large" color="#0000ff" />
+                <ActivityIndicator size="large" color="#34C759" />
             ) : (
                 <View style={styles.controls}>
                     <TouchableOpacity
-                        style={[styles.button, recording ? styles.recording : null]}
-                        onPress={recording ? handleStopAndSearch : handleStartRecording}
+                        style={[styles.button, listening ? styles.recording : null]}
+                        onPress={listening ? handleStopAndSearch : handleStart}
                     >
                         <Text style={styles.buttonText}>
-                            {recording ? 'Stop & Search' : 'Hold to Speak'}
+                            {listening ? 'Stop & Search' : 'Hold to Speak'}
                         </Text>
                     </TouchableOpacity>
                 </View>
@@ -124,6 +97,13 @@ const styles = StyleSheet.create({
         fontSize: 16,
         marginBottom: 20,
         color: '#666',
+    },
+    interim: {
+        fontSize: 15,
+        color: '#333',
+        marginBottom: 20,
+        paddingHorizontal: 10,
+        fontStyle: 'italic',
     },
     controls: {
         marginBottom: 20,

@@ -6,31 +6,30 @@
     "start": "expo start",
     "android": "expo run:android",
     "ios": "expo run:ios",
-    "web": "expo start --web"
+    "web": "expo start --web",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@react-navigation/native": "^6.1.17",
-    "@react-navigation/native-stack": "^6.9.26",
+    "@anthropic-ai/sdk": "^0.71.0",
     "expo": "^54.0.0",
-    "expo-av": "~16.0.7",
     "expo-crypto": "~15.0.7",
     "expo-dev-client": "~6.0.18",
     "expo-file-system": "~19.0.19",
     "expo-speech": "~14.0.7",
+    "expo-speech-recognition": "^2.1.1",
     "expo-sqlite": "~16.0.9",
     "expo-status-bar": "~3.0.8",
     "onnxruntime-react-native": "^1.18.0",
     "react": "19.1.0",
     "react-native": "0.81.5",
     "react-native-safe-area-context": "~5.6.0",
-    "react-native-screens": "~4.16.0",
-    "whisper.rn": "^0.5.2"
+    "react-native-screens": "~4.16.0"
   },
   "devDependencies": {
     "@babel/core": "^7.20.0",
     "@expo/ngrok": "^4.1.0",
-    "@types/react": "~18.2.45",
-    "typescript": "~5.3.3"
+    "@types/react": "~19.1.0",
+    "typescript": "~5.9.2"
   },
   "private": true
 }
