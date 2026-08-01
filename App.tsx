@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { StyleSheet, Text, View, TouchableOpacity, SafeAreaView } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { initDb } from './src/db';
+import { ensureIndexUpToDate } from './src/services/memory';
 import MemoryIn from './src/screens/MemoryIn';
 import MemoryOut from './src/screens/MemoryOut';
 import MemoryList from './src/screens/MemoryList';
@@ -12,7 +13,11 @@ export default function App() {
     const [currentScreen, setCurrentScreen] = useState<Screen>('Home');
 
     useEffect(() => {
-        initDb().catch(err => console.error('Failed to initialize database', err));
+        initDb()
+            // Background backfill: re-embeds memories when the embedding model
+            // changed (or after the v1 schema migration dropped mock vectors).
+            .then(() => ensureIndexUpToDate())
+            .catch(err => console.error('Failed to initialize database', err));
     }, []);
 
     const renderScreen = () => {

@@ -6,7 +6,7 @@ import { askMemories } from '../services/memory';
 import { STT_CONFIG } from '../config';
 
 export default function MemoryOut({ onBack }: { onBack: () => void }) {
-    const { transcript, listening, error, start, stop } = useSpeechCapture();
+    const { transcript, listening, error, start, stopAndWait } = useSpeechCapture();
     const [processing, setProcessing] = useState(false);
     const [status, setStatus] = useState('Ask a Question');
     const [answer, setAnswer] = useState<string | null>(null);
@@ -19,14 +19,16 @@ export default function MemoryOut({ onBack }: { onBack: () => void }) {
     };
 
     const handleStopAndSearch = async () => {
-        stop();
-        const question = transcript.trim();
+        setProcessing(true);
+        setStatus('Finishing transcription...');
+        const result = await stopAndWait();
+        const question = result.transcript.trim();
         if (!question) {
+            setProcessing(false);
             setStatus('Nothing captured');
             return;
         }
         try {
-            setProcessing(true);
             setStatus('Searching memories...');
             const result = await askMemories(question);
             setAnswer(result.answer);

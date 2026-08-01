@@ -2,51 +2,56 @@
 
 Memoria personal por voz, local-first: grabas recuerdos hablando, y luego le preguntas a la app y te responde usando tus propios recuerdos (RAG local sobre SQLite).
 
-## Arquitectura (fase 1)
+## Arquitectura
 
 ```
-Voz ──► STT nativo del SO (expo-speech-recognition, on-device)
-              │ transcript
+Voz ──► STT nativo del SO (expo-speech-recognition, on-device, en vivo)
+              │ transcript (+ audio original persistido)
               ▼
-        Embeddings ONNX on-device (onnxruntime-react-native + MiniLM)
+        Enriquecimiento LLM al guardar (resumen, entidades, temas)
+              │
+              ▼
+        Embeddings ONNX on-device (onnxruntime-react-native, multilingüe)
               │ vector (Float32, normalizado)
               ▼
         SQLite (expo-sqlite)
-          ├─ memories        (texto + metadata)
+          ├─ memories        (texto + metadata JSON: audioUri, summary, entities, topics)
           ├─ embeddings      (BLOB, respaldo para fallback JS)
           ├─ vec_memories    (sqlite-vec: KNN nativo)
-          └─ memories_fts    (FTS5: búsqueda léxica, unicode61 sin diacríticos)
+          ├─ memories_fts    (FTS5: texto + resumen + entidades, unicode61 sin diacríticos)
+          └─ meta            (modelo de embeddings activo → re-indexado automático)
 
 Pregunta ──► STT ──► embedding ──► búsqueda híbrida (KNN + BM25, fusión RRF)
                                         │ top-K recuerdos
                                         ▼
-                              LLM conectable (src/services/llm.ts)
-                                ├─ LocalTemplateLLM (default, sin red)
-                                └─ AnthropicLLM (opcional, con API key)
+                        LLM (cadena de backends, src/services/llm.ts)
+                          1. On-device: Apple Foundation Models (iOS 26+) /
+                             Gemini Nano vía ML Kit Prompt API (Android)
+                          2. Anthropic API (opcional, con API key)
+                          3. LocalTemplateLLM (formateador sin red)
                                         │ respuesta
                                         ▼
-                              Texto + voz (expo-speech TTS)
+                        Texto + voz (expo-speech TTS)
 ```
 
-### Decisiones de diseño
+### Componentes
 
-- **STT**: se usa el reconocedor del sistema operativo (SpeechAnalyzer en iOS 26+, SpeechRecognizer en Android) en lugar de empaquetar Whisper. Cero peso extra en el binario, transcripción en vivo, privacidad on-device. Idioma en `src/config.ts` (`es-MX` por defecto).
-- **Embeddings**: `all-MiniLM-L6-v2` cuantizado (~23 MB), descargado y cacheado en el primer uso; tokenizador WordPiece implementado en `src/services/tokenizer.ts`. Es un modelo con sesgo al inglés: la mitad léxica (FTS5) de la búsqueda híbrida compensa en español. Migrar a un modelo multilingüe es un cambio de `EMBEDDING_CONFIG`.
-- **Búsqueda**: `sqlite-vec` (empaquetado en expo-sqlite SDK 54+, habilitado vía config plugin en `app.json`) para KNN, más FTS5 para lo léxico, fusionados con Reciprocal Rank Fusion. Si la extensión no está disponible (p. ej. Expo Go), hay fallback a escaneo de cosenos en JS sobre los BLOBs.
-- **LLM**: interfaz `LLMService`. Por defecto, un formateador local sin red (privacidad total). Opcionalmente, la API de Anthropic (`claude-opus-5`, con fallback server-side ante rechazos de clasificadores habilitado). El objetivo de fase 2 es un backend on-device (Apple Foundation Models / Gemini Nano) vía módulo nativo.
+- **STT** (`src/hooks/useSpeechCapture.ts`): reconocedor del sistema con transcripción en vivo; guarda además el audio original (`recordingOptions.persist`, iOS y Android 13+) que se puede reproducir desde la lista (expo-audio). Idioma en `src/config.ts` (`es-MX`).
+- **Embeddings** (`src/services/embeddings.ts`): `paraphrase-multilingual-MiniLM-L12-v2` cuantizado (~118 MB, descarga única cacheada), con tokenizador **Unigram/SentencePiece implementado en TS** (`unigramTokenizer.ts`) — verificado token-exacto contra la librería `tokenizers` de HuggingFace en frases en español e inglés. Alternativa ligera en inglés (`all-MiniLM-L6-v2`, WordPiece, ~23 MB) disponible en `config.ts`.
+- **Búsqueda** (`src/db/index.ts`): `sqlite-vec` (empaquetado en expo-sqlite SDK 54+, config plugin en `app.json`) + FTS5, fusionados con Reciprocal Rank Fusion. El documento FTS incluye el resumen y las entidades extraídas, no solo la transcripción. Fallback a escaneo de cosenos en JS si la extensión no está (Expo Go).
+- **LLM on-device** (`modules/on-device-llm/`): módulo local de Expo con Swift (FoundationModels, iOS 26+) y Kotlin (ML Kit GenAI Prompt API `com.google.mlkit:genai-prompt`, Gemini Nano). `isAvailable()` decide en runtime; si no hay modelo del sistema se cae a Anthropic (si hay key) o al formateador local.
+- **Enriquecimiento** (`storeMemory` en `src/services/memory.ts`): al guardar, el LLM extrae resumen/entidades/temas (best-effort, nunca bloquea el guardado) y se indexan en FTS.
+- **Migración/re-indexado** (`ensureIndexUpToDate`): la tabla `meta` guarda el id del modelo de embeddings; si cambia (o vienes del esquema v1, cuyos vectores JSON se descartan), se re-embebe todo en segundo plano al arrancar.
 
-> ⚠️ La app requiere **dev build** (`expo run:ios` / `expo run:android`), no Expo Go: expo-speech-recognition, onnxruntime y sqlite-vec son módulos nativos.
+### Requisitos y advertencias
 
-> ⚠️ Si tenías datos del esquema anterior (vectores JSON), reinstala la app: el esquema cambió y no hay migración.
+- Requiere **dev build** (`expo run:ios` / `expo run:android`), no Expo Go: speech recognition, onnxruntime, sqlite-vec y el módulo LLM son nativos.
+- El **Prompt API de ML Kit está en alpha** (`genai-prompt:1.0.0-beta2`) y solo corre en dispositivos recientes (Pixel 9/10, Galaxy S24+...); en el resto `checkStatus()` reporta no disponible y la app usa el siguiente backend. Si al compilar Android cambian nombres de clases del artefacto beta, ajustar `OnDeviceLlmModule.kt`.
+- **API key de Anthropic** (`LLM_CONFIG` en `src/config.ts`): solo para builds personales. Para distribuir, proxy en backend propio; nunca la key embebida en el binario. Con key configurada se usa `claude-opus-5` con fallback server-side ante rechazos de clasificadores.
+- El tokenizador Unigram usa NFKC como aproximación del charsmap precompilado de SentencePiece; para texto natural es equivalente (verificado en los casos de prueba).
 
-### API key de Anthropic (opcional)
+## Verificación
 
-`LLM_CONFIG.anthropicApiKey` en `src/config.ts`. Solo para builds personales — para distribuir, la llamada debe pasar por un backend propio, nunca con la key embebida en el binario.
-
-## Fase 2 (pendiente)
-
-- LLM on-device vía módulo nativo (Apple Foundation Models en iOS 26+, Gemini Nano/ML Kit en Android).
-- Enriquecimiento de metadata al guardar (entidades, fechas, resumen de una línea) usando el LLM.
-- Modelo de embeddings multilingüe (requiere tokenizador SentencePiece o modelo WordPiece multilingüe).
-- Guardar el audio original del recuerdo (`recordingOptions.persist` de expo-speech-recognition).
-- Migración de datos del esquema v1.
+- `npm run typecheck` — el proyecto compila estricto contra los tipos reales de todas las librerías.
+- Tokenizador Unigram validado contra HuggingFace `tokenizers` (5/5 frases token-exactas, incluyendo acentos, ñ, ü, números).
+- El código nativo (Swift/Kotlin) no se puede compilar fuera de un build de Expo; validar en el primer `expo run:*`.

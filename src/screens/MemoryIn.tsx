@@ -4,7 +4,7 @@ import { useSpeechCapture } from '../hooks/useSpeechCapture';
 import { storeMemory } from '../services/memory';
 
 export default function MemoryIn({ onBack }: { onBack: () => void }) {
-    const { transcript, listening, error, start, stop } = useSpeechCapture();
+    const { transcript, listening, error, start, stopAndWait } = useSpeechCapture();
     const [processing, setProcessing] = useState(false);
     const [status, setStatus] = useState('Ready to Record');
 
@@ -14,16 +14,18 @@ export default function MemoryIn({ onBack }: { onBack: () => void }) {
     };
 
     const handleStopAndSave = async () => {
-        stop();
-        const text = transcript.trim();
+        setProcessing(true);
+        setStatus('Finishing transcription...');
+        const result = await stopAndWait();
+        const text = result.transcript.trim();
         if (!text) {
+            setProcessing(false);
             setStatus('Nothing captured');
             return;
         }
         try {
-            setProcessing(true);
             setStatus('Embedding & saving...');
-            await storeMemory(text);
+            await storeMemory(text, result.audioUri ?? undefined);
             Alert.alert('Success', 'Memory stored successfully!');
             onBack();
         } catch (err) {

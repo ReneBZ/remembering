@@ -1,11 +1,13 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import { InferenceSession, Tensor } from 'onnxruntime-react-native';
 import { EMBEDDING_CONFIG } from '../config';
-import { encode, parseVocab, WordPieceVocab } from './tokenizer';
+import { encode as encodeWordPiece, parseVocab, WordPieceVocab } from './tokenizer';
+import { encodeUnigram, parseUnigramVocab, UnigramVocab } from './unigramTokenizer';
 
 export interface EmbeddingService {
     embed(text: string): Promise<Float32Array>;
     readonly dimension: number;
+    readonly modelId: string;
 }
 
 const stripScheme = (uri: string): string => uri.replace(/^file:\/\//, '');
@@ -33,24 +35,36 @@ const l2Normalize = (vector: Float32Array): Float32Array => {
     return vector;
 };
 
-// Sentence embeddings via a local ONNX transformer: WordPiece tokenize →
-// forward pass → attention-masked mean pooling → L2 normalize. The model and
-// vocab are downloaded once and cached in the app's document directory.
+type Tokenizer = (text: string) => number[];
+
+// Sentence embeddings via a local ONNX transformer: tokenize → forward pass →
+// attention-masked mean pooling → L2 normalize. Model and tokenizer data are
+// downloaded once and cached in the app's document directory.
 class OnnxEmbeddingService implements EmbeddingService {
     readonly dimension = EMBEDDING_CONFIG.dimension;
+    readonly modelId = EMBEDDING_CONFIG.id;
     private session: InferenceSession | null = null;
-    private vocab: WordPieceVocab | null = null;
+    private tokenize: Tokenizer | null = null;
     private initPromise: Promise<void> | null = null;
 
     private init(): Promise<void> {
         if (!this.initPromise) {
             this.initPromise = (async () => {
-                const [modelPath, vocabPath] = await Promise.all([
-                    ensureDownloaded(EMBEDDING_CONFIG.modelUrl, 'embedding-model.onnx'),
-                    ensureDownloaded(EMBEDDING_CONFIG.vocabUrl, 'embedding-vocab.txt'),
+                const tokenizerFile =
+                    EMBEDDING_CONFIG.tokenizer === 'unigram' ? 'tokenizer.json' : 'vocab.txt';
+                const [modelPath, tokenizerPath] = await Promise.all([
+                    ensureDownloaded(EMBEDDING_CONFIG.modelUrl, `${EMBEDDING_CONFIG.id}.onnx`),
+                    ensureDownloaded(EMBEDDING_CONFIG.tokenizerUrl, `${EMBEDDING_CONFIG.id}-${tokenizerFile}`),
                 ]);
-                const vocabText = await FileSystem.readAsStringAsync(vocabPath);
-                this.vocab = parseVocab(vocabText);
+                const tokenizerText = await FileSystem.readAsStringAsync(tokenizerPath);
+                if (EMBEDDING_CONFIG.tokenizer === 'unigram') {
+                    const vocab: UnigramVocab = parseUnigramVocab(tokenizerText);
+                    this.tokenize = text => encodeUnigram(text, vocab, EMBEDDING_CONFIG.maxTokens);
+                } else {
+                    const vocab: WordPieceVocab = parseVocab(tokenizerText);
+                    this.tokenize = text =>
+                        encodeWordPiece(text, vocab, EMBEDDING_CONFIG.maxTokens, EMBEDDING_CONFIG.lowercase);
+                }
                 this.session = await InferenceSession.create(stripScheme(modelPath));
             })().catch(err => {
                 this.initPromise = null;
@@ -63,14 +77,14 @@ class OnnxEmbeddingService implements EmbeddingService {
     async embed(text: string): Promise<Float32Array> {
         await this.init();
         const session = this.session!;
-        const vocab = this.vocab!;
-
-        const ids = encode(text, vocab, EMBEDDING_CONFIG.maxTokens, EMBEDDING_CONFIG.lowercase);
+        const ids = this.tokenize!(text);
         const len = ids.length;
         const shape = [1, len];
         const inputIds = new Tensor('int64', BigInt64Array.from(ids.map(id => BigInt(id))), shape);
         const attentionMask = new Tensor('int64', BigInt64Array.from(ids.map(() => 1n)), shape);
 
+        // Feeds are built from the session's declared inputs, so models with
+        // or without token_type_ids (BERT vs XLM-R) both work.
         const feeds: Record<string, Tensor> = {};
         for (const name of session.inputNames) {
             if (name === 'input_ids') feeds[name] = inputIds;

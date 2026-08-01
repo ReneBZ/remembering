@@ -51,6 +51,12 @@ export const initDb = async (): Promise<void> => {
       content,
       tokenize = 'unicode61 remove_diacritics 2'
     );
+    CREATE TABLE IF NOT EXISTS meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+    -- v1 schema stored mock vectors as JSON text; superseded by BLOBs + vec0.
+    DROP TABLE IF EXISTS vectors;
   `);
 
     if (vecAvailable) {
@@ -69,11 +75,52 @@ const getDb = async (): Promise<SQLite.SQLiteDatabase> => {
     return db!;
 };
 
+export const getMetaValue = async (key: string): Promise<string | null> => {
+    const database = await getDb();
+    const row = await database.getFirstAsync<{ value: string }>(
+        'SELECT value FROM meta WHERE key = ?', key,
+    );
+    return row?.value ?? null;
+};
+
+export const setMetaValue = async (key: string, value: string): Promise<void> => {
+    const database = await getDb();
+    await database.runAsync(
+        'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+        key, value,
+    );
+};
+
+const indexMemoryTx = async (
+    tx: SQLite.SQLiteDatabase,
+    rowid: number,
+    vector: Float32Array,
+    ftsText: string,
+): Promise<void> => {
+    await tx.runAsync(
+        'INSERT OR REPLACE INTO embeddings (memory_rowid, embedding) VALUES (?, ?)',
+        rowid, vectorToBlob(vector),
+    );
+    await tx.runAsync('DELETE FROM memories_fts WHERE rowid = ?', rowid);
+    await tx.runAsync(
+        'INSERT INTO memories_fts (rowid, content) VALUES (?, ?)',
+        rowid, ftsText,
+    );
+    if (vecAvailable) {
+        await tx.runAsync('DELETE FROM vec_memories WHERE rowid = ?', rowid);
+        await tx.runAsync(
+            'INSERT INTO vec_memories (rowid, embedding) VALUES (?, ?)',
+            rowid, vectorToBlob(vector),
+        );
+    }
+};
+
 export const insertMemory = async (
     id: string,
     content: string,
     vector: Float32Array,
     metadata: object = {},
+    ftsText: string = content,
 ): Promise<void> => {
     const database = await getDb();
     await database.withExclusiveTransactionAsync(async tx => {
@@ -81,22 +128,52 @@ export const insertMemory = async (
             'INSERT INTO memories (id, content, created_at, metadata) VALUES (?, ?, ?, ?)',
             id, content, Date.now(), JSON.stringify(metadata),
         );
-        const rowid = result.lastInsertRowId;
-        await tx.runAsync(
-            'INSERT INTO embeddings (memory_rowid, embedding) VALUES (?, ?)',
-            rowid, vectorToBlob(vector),
-        );
-        await tx.runAsync(
-            'INSERT INTO memories_fts (rowid, content) VALUES (?, ?)',
-            rowid, content,
-        );
-        if (vecAvailable) {
-            await tx.runAsync(
-                'INSERT INTO vec_memories (rowid, embedding) VALUES (?, ?)',
-                rowid, vectorToBlob(vector),
-            );
-        }
+        await indexMemoryTx(tx, result.lastInsertRowId, vector, ftsText);
     });
+};
+
+// Re-index one existing memory (used by the model-migration backfill).
+export const indexMemory = async (
+    rowid: number,
+    vector: Float32Array,
+    ftsText: string,
+): Promise<void> => {
+    const database = await getDb();
+    await database.withExclusiveTransactionAsync(async tx => {
+        await indexMemoryTx(tx, rowid, vector, ftsText);
+    });
+};
+
+// Drop all derived indexes (embeddings, FTS, vec) so the backfill can rebuild
+// them with a new embedding model. Memory rows themselves are untouched.
+export const clearIndexes = async (): Promise<void> => {
+    const database = await getDb();
+    await database.execAsync(`
+    DELETE FROM embeddings;
+    DELETE FROM memories_fts;
+  `);
+    if (vecAvailable) {
+        await database.execAsync('DELETE FROM vec_memories;');
+    }
+};
+
+export const getMemoriesMissingIndex = async (): Promise<Memory[]> => {
+    const database = await getDb();
+    const rows = await database.getAllAsync<{
+        rowid: number; id: string; content: string; created_at: number; metadata: string;
+    }>(`
+    SELECT m.rowid, m.id, m.content, m.created_at, m.metadata
+    FROM memories m
+    LEFT JOIN embeddings e ON e.memory_rowid = m.rowid
+    WHERE e.memory_rowid IS NULL
+  `);
+    return rows.map(row => ({
+        rowid: row.rowid,
+        id: row.id,
+        content: row.content,
+        createdAt: row.created_at,
+        metadata: row.metadata,
+    }));
 };
 
 export const getAllMemories = async (): Promise<Memory[]> => {
@@ -164,7 +241,7 @@ const lexicalSearch = async (queryText: string, limit: number): Promise<RankedRo
 
 // Hybrid retrieval: semantic (vector KNN) + lexical (FTS5 BM25), merged with
 // Reciprocal Rank Fusion. Lexical search carries exact names/dates that pure
-// vector search misses — especially with a non-multilingual embedding model.
+// vector search can miss.
 export const searchMemories = async (
     queryText: string,
     queryVector: Float32Array,
